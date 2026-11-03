@@ -83,18 +83,48 @@ def suggest_reorder(entries: Sequence[CacheLedgerEntry]) -> Optional[ReorderSugg
     # most-recent-HIT reference and name the FIRST diverging segment
     # (feat-segment-level-bust-attribution). Detect-only — never mutates.
     reference = _entry_by_id(entries, target.busted_against)
+    reference_sample = reference._prefix_sample if reference is not None else None
     attribution = attribute_bust(
-        target._prefix_sample,
-        reference._prefix_sample if reference is not None else None,
-        target.busted_against,
+        target._prefix_sample, reference_sample, target.busted_against
     )
 
-    message = (
-        f"Request {target.request_id} {tier_note} — its leading prompt span "
-        f"diverged from request {target.busted_against}. "
-        f"{_pin_clause(attribution, target.busted_against)}\n"
-        f"{attribution.message}"
-    )
+    # The lead sentence must agree with the attribution printed beneath it.
+    # A bust is flagged whenever a MISS/PARTIAL repeats a prior sampled prefix
+    # (the sample is only a LOWER BOUND on DeepSeek's real cache key, see
+    # profiler.profile), so `segment is None` does NOT mean "no bust": it means
+    # the two samples are byte-identical (or a sample is missing). Claiming
+    # "its leading prompt span diverged" unconditionally — as the pre-v0.11.0
+    # message did — contradicts the very next line ("PREFIX STABLE: client
+    # prefix matches req X byte-for-byte") for exactly the collided-sample case
+    # (fix fix-suggest-claims-divergence-on-identical-sample).
+    if attribution.segment is not None:
+        lead = (
+            f"Request {target.request_id} {tier_note} — its leading prompt span "
+            f"diverged from request {target.busted_against}. "
+            f"{_pin_clause(attribution, target.busted_against)}"
+        )
+    elif target._prefix_sample and reference_sample:
+        lead = (
+            f"Request {target.request_id} {tier_note} — its sampled leading "
+            f"prefix is byte-identical to request {target.busted_against}, so "
+            f"dscache sees no client-side divergence in the sample: the miss is "
+            f"server-side eviction or a divergence beyond the sampled span, and "
+            f"no specific segment can be named. "
+            f"{_pin_clause(attribution, target.busted_against)}"
+        )
+    else:
+        missing = (
+            "this request"
+            if not target._prefix_sample
+            else f"its reference {target.busted_against}"
+        )
+        lead = (
+            f"Request {target.request_id} {tier_note} — dscache has no prefix "
+            f"sample for {missing}, so it cannot diff the two heads; the bust "
+            f"is detected from the reported cache tiers alone."
+        )
+
+    message = f"{lead}\n{attribution.message}"
 
     return ReorderSuggestion(
         request_id=target.request_id,

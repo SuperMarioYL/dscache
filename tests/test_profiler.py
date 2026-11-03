@@ -9,6 +9,7 @@ from dscache.profiler import (
     derive_tier,
     entry_from_record,
     fingerprint_prefix,
+    load_ledger,
     price_request,
     profile,
 )
@@ -109,3 +110,53 @@ def test_profile_tags_busted_request():
 
 def test_profile_empty():
     assert profile([]) == []
+
+
+# --- fix-malformed-ledger-line-aborts-report --------------------------------
+
+
+def test_load_ledger_skips_non_object_json_lines(tmp_path):
+    # A line that parses as JSON but is not an object (`[]`, `null`, a scalar)
+    # must be skipped like any other malformed line: load_ledger's contract is
+    # "malformed lines are skipped, not abort the whole report", and the
+    # pre-v0.11.0 guard only caught JSONDecodeError.
+    ledger = tmp_path / "ledger.jsonl"
+    ledger.write_text(
+        "[]\n"
+        "null\n"
+        '"a bare string"\n'
+        '{"request_id":"r1","prompt_tokens":1000,"cached_tokens":950,'
+        '"miss_tokens":50,"prefix_sample":"system:stable"}\n'
+        "{not json at all\n",
+        encoding="utf-8",
+    )
+    records = load_ledger(ledger)
+    assert len(records) == 1
+    assert records[0]["request_id"] == "r1"
+    # The surviving record profiles normally.
+    entries = profile(records)
+    assert len(entries) == 1
+    assert entries[0].tier is Tier.HIT
+
+
+def test_entry_from_record_ignores_non_string_prefix_sample():
+    # A non-string prefix_sample would reach fingerprint_prefix and raise
+    # TypeError on `prefix_text[:span]`; it must degrade to an absent sample.
+    e = entry_from_record(
+        {
+            "request_id": "r1",
+            "prompt_tokens": 1000,
+            "cached_tokens": 500,
+            "miss_tokens": 500,
+            "prefix_sample": 123,
+        }
+    )
+    assert e._prefix_sample is None
+    assert e.prefix_fingerprint is None
+    assert profile([{
+        "request_id": "r1",
+        "prompt_tokens": 1000,
+        "cached_tokens": 500,
+        "miss_tokens": 500,
+        "prefix_sample": {"nested": "not text"},
+    }])[0].prefix_fingerprint is None

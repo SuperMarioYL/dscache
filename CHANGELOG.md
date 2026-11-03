@@ -1,5 +1,54 @@
 # Changelog
 
+## v0.11.0
+
+A quiet correctness release (amend-dscache-v0.11.0). Two
+`type:fix` milestones remove a suggestion that contradicts its own attribution
+and a crash-on-bad-input path, and one `type:quality` milestone makes every
+version surface mechanically checked against `VERSION`. No new primitive, no
+server, no scope drift.
+
+### Fixes
+
+- **`dscache suggest` no longer claims a prefix divergence it then denies.**
+  A MISS whose sampled leading 2048 characters are byte-identical to a prior
+  HIT is a deliberate lower-bound bust (the sample is not DeepSeek's real cache
+  key), but the suggestion's lead sentence hard-coded "its leading prompt span
+  diverged from request R" while the attribution printed directly beneath it
+  said "PREFIX STABLE: client prefix matches req R byte-for-byte" — for a
+  two-line ledger (r1 HIT, r2 MISS with the same `prefix_sample`) the command
+  told the user to fix a divergence it had just denied. The lead sentence now
+  follows the attribution: a located segment keeps the diverged/Pin-`segment`
+  wording, an identical sampled head says so explicitly (server-side eviction
+  or divergence past the sample, no segment to name), and a request whose
+  reference has no recorded sample says the diff is unavailable instead of
+  inventing one. The same guard closes the public `attribute_bust`: with a
+  missing sample it no longer reports the reference's first segment as the
+  bust's, and with both samples missing it no longer claims a byte-for-byte
+  match. Fix: `fix-suggest-claims-divergence-on-identical-sample`.
+
+- **A malformed ledger line can no longer abort the whole report.** A line
+  that parses as JSON but is not an object (`[]`, `null`, a bare scalar) made
+  `dscache report` exit 1 with `AttributeError: 'list' object has no attribute
+  'get'` from `entry_from_record`, and a non-string `prefix_sample` (e.g.
+  `123`) exited 1 with `TypeError: 'int' object is not subscriptable` from
+  `fingerprint_prefix` — even though `load_ledger` documents that malformed
+  lines are skipped rather than aborting the report. Non-object lines are now
+  skipped like truncated ones, and a non-string sample is treated as absent, so
+  the valid records still render. Fix:
+  `fix-malformed-ledger-line-aborts-report`.
+
+### Quality
+
+- **Version lockstep is tested across every surface and every locale.** Both
+  README locales still advertised v0.9.0 after v0.10.0 shipped, because
+  `tests/test_version.py` only compared `VERSION` / `pyproject.toml` /
+  `__version__`. The README narrative now tracks this release, and a new test
+  asserts the leading version claim in `README.md` and `README.en.md`, the first
+  `## vX.Y.Z` heading in `CHANGELOG.md`, the `_FALLBACK_VERSION` literal, and
+  both `web/site.json` `content_version` keys all equal `VERSION`. Fix:
+  `fix-readme-version-claim-drift`.
+
 ## v0.10.0
 
 A continuation of the honesty/correctness-deepening arc (amend-dscache-v0.10.0).

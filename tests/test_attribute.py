@@ -500,3 +500,30 @@ def test_suggest_reorder_keeps_generic_pin_when_no_client_divergence():
     # Generic fallback: no specific segment to name.
     assert "system prompt and tool list" in suggestion.message
     assert "Pin user" not in suggestion.message
+
+
+# --- fix-suggest-claims-divergence-on-identical-sample -----------------------
+
+
+def test_attribute_missing_samples_does_not_fabricate_a_verdict():
+    # Two never-sampled requests must NOT read as "matches byte-for-byte", and
+    # a missing busted sample must NOT be reported as a divergence located in
+    # the REFERENCE's first segment (the pre-v0.11.0 behavior).
+    both = attribute_bust(None, None, "r1")
+    assert both.segment is None
+    assert both.byte_offset is None
+    assert "byte-for-byte" not in both.message
+    assert "NO PREFIX SAMPLE" in both.message
+    assert HONESTY_CAVEAT in both.message
+
+    no_busted = attribute_bust(None, "system:a\nuser:b", "r1")
+    assert no_busted.segment is None
+    assert no_busted.byte_offset is None
+    assert "diverged" not in no_busted.message
+    assert "NO PREFIX SAMPLE" in no_busted.message
+
+    no_reference = attribute_bust("system:a\nuser:b", None, "r1")
+    assert no_reference.segment is None
+    assert no_reference.byte_offset is None
+    assert "byte-for-byte" not in no_reference.message
+    assert "NO PREFIX SAMPLE" in no_reference.message

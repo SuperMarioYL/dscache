@@ -208,3 +208,51 @@ def test_no_bust_note_warm_run_with_cache_hits_is_not_cold_start():
     assert "cold start" not in note.lower()
     assert "re-run after a cache hit" not in note.lower()
     assert "wasted" in note.lower()
+
+
+# --- fix-suggest-claims-divergence-on-identical-sample -----------------------
+
+
+def test_suggest_does_not_claim_divergence_when_sample_is_identical():
+    # v0.2.0's fix-same-fingerprint-miss-not-busted deliberately flags a bust
+    # when a MISS repeats a prior sampled prefix (the sample is only a lower
+    # bound on DeepSeek's real cache key). The suggestion's lead sentence used
+    # to hard-code "its leading prompt span diverged" for every bust, while the
+    # attribution printed directly beneath it said "PREFIX STABLE: client prefix
+    # matches req r1 byte-for-byte" for exactly this case.
+    records = [
+        {"request_id": "r1", "prompt_tokens": 1000, "cached_tokens": 980,
+         "miss_tokens": 20, "prefix_sample": "system:stable\nuser:a"},
+        {"request_id": "r2", "prompt_tokens": 1000, "cached_tokens": 20,
+         "miss_tokens": 980, "prefix_sample": "system:stable\nuser:a"},
+    ]
+    suggestion = suggest_reorder(profile(records))
+    assert suggestion is not None
+    assert suggestion.busted_against == "r1"
+    assert suggestion.attribution is not None
+    assert suggestion.attribution.segment is None
+    # No fabricated client-side divergence (the generic whole-head pin advice
+    # is kept; it no longer claims the sample diverged).
+    assert "diverged" not in suggestion.message
+    # The honest explanation is present.
+    assert "byte-identical" in suggestion.message
+    assert "server-side" in suggestion.message.lower()
+
+
+def test_suggest_reports_missing_reference_sample_instead_of_byte_identical():
+    # A HIT with no prefix sample can still become `busted_against` (it
+    # advanced last_request_id). A later new-prefix MISS then has a reference
+    # with no sample at all — the suggestion must say the diff is unavailable,
+    # not claim the heads matched byte-for-byte.
+    records = [
+        {"request_id": "r1", "prompt_tokens": 1000, "cached_tokens": 980,
+         "miss_tokens": 20},
+        {"request_id": "r2", "prompt_tokens": 1000, "cached_tokens": 20,
+         "miss_tokens": 980, "prefix_sample": "system:new\nuser:a"},
+    ]
+    suggestion = suggest_reorder(profile(records))
+    assert suggestion is not None
+    assert suggestion.busted_against == "r1"
+    assert "diverged" not in suggestion.message
+    assert "byte-identical" not in suggestion.message
+    assert "no prefix sample" in suggestion.message

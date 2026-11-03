@@ -17,6 +17,7 @@ with the ``pyproject.toml`` / ``VERSION`` sources of truth (always).
 from __future__ import annotations
 
 import importlib.metadata
+import json
 import re
 from pathlib import Path
 
@@ -87,3 +88,45 @@ def test_pyproject_version_file_and_dunder_all_agree():
 def test_dunder_version_is_exported_in_all():
     # __version__ is part of the public API surface declared in __all__.
     assert "__version__" in dscache.__all__
+
+
+# --- fix-readme-version-claim-drift -----------------------------------------
+
+
+def test_readme_changelog_site_and_fallback_all_agree_with_version():
+    # v0.11.0: the version bump used to stop at VERSION / pyproject /
+    # __version__, so both README locales still advertised v0.9.0 after v0.10.0
+    # shipped. Pin EVERY version surface the release bumps: the README
+    # narrative in each locale, the changelog head, the source-checkout
+    # fallback constant, and both web/site.json content_version keys (the repo's
+    # existing v-prefixed style).
+    version = _VERSION_FILE
+
+    for name in ("README.md", "README.en.md"):
+        text = (_REPO_ROOT / name).read_text(encoding="utf-8")
+        match = re.search(r"^v(\d+\.\d+\.\d+)\b", text, re.MULTILINE)
+        assert match is not None, (
+            f"{name} has no leading 'vX.Y.Z' release claim to check"
+        )
+        assert match.group(1) == version, (
+            f"{name} advertises v{match.group(1)} but VERSION is {version} — "
+            f"bump the README narrative in every locale together with VERSION"
+        )
+
+    changelog = (_REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    head = re.search(r"^## v(\d+\.\d+\.\d+)\s*$", changelog, re.MULTILINE)
+    assert head is not None, "CHANGELOG.md has no '## vX.Y.Z' release heading"
+    assert head.group(1) == version, (
+        f"CHANGELOG.md head is v{head.group(1)} but VERSION is {version}"
+    )
+
+    init_source = (_REPO_ROOT / "src/dscache/__init__.py").read_text(encoding="utf-8")
+    fallback = re.search(r'^_FALLBACK_VERSION\s*=\s*"([^"]+)"', init_source, re.MULTILINE)
+    assert fallback is not None, "_FALLBACK_VERSION literal not found"
+    assert fallback.group(1) == version, (
+        f"_FALLBACK_VERSION is {fallback.group(1)!r} but VERSION is {version!r}"
+    )
+
+    site = json.loads((_REPO_ROOT / "web/site.json").read_text(encoding="utf-8"))
+    assert site["meta"]["content_version"] == f"v{version}"
+    assert site["content_version"] == f"v{version}"

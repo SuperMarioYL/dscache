@@ -207,6 +207,8 @@ def entry_from_record(record: dict[str, Any]) -> CacheLedgerEntry:
     if miss_tokens is not None and cached_tokens is None and prompt_tokens:
         cached_tokens = max(prompt_tokens - miss_tokens, 0)
 
+    prefix_sample = record.get("prefix_sample")
+
     return CacheLedgerEntry(
         request_id=str(record.get("request_id", "")),
         prompt_tokens=prompt_tokens,
@@ -214,7 +216,11 @@ def entry_from_record(record: dict[str, Any]) -> CacheLedgerEntry:
         miss_tokens=miss_tokens,
         model=str(record.get("model", "deepseek-chat")),
         timestamp=record.get("timestamp"),
-        _prefix_sample=record.get("prefix_sample"),
+        # A non-string sample (a hand-edited or foreign-tool ledger) would make
+        # fingerprint_prefix slice/encode a non-text value and crash the whole
+        # report; treat it like an absent sample (fix
+        # fix-malformed-ledger-line-aborts-report).
+        _prefix_sample=prefix_sample if isinstance(prefix_sample, str) else None,
     )
 
 
@@ -338,7 +344,11 @@ def load_ledger(path: str | Path) -> list[dict[str, Any]]:
     """Read raw ledger records from a JSONL file.
 
     Malformed lines are skipped (defensive against a partially-written ledger
-    from an interrupted agent run) rather than aborting the whole report.
+    from an interrupted agent run) rather than aborting the whole report. A line
+    that parses as JSON but is not an object (``null``, a list, a bare scalar)
+    is skipped the same way — ``profile``/``entry_from_record`` reason about
+    mappings, so passing one through would crash the report on a single bad
+    line (fix fix-malformed-ledger-line-aborts-report).
     """
     p = Path(path)
     if not p.exists():
@@ -349,9 +359,11 @@ def load_ledger(path: str | Path) -> list[dict[str, Any]]:
         if not line:
             continue
         try:
-            records.append(json.loads(line))
+            record = json.loads(line)
         except json.JSONDecodeError:
             continue
+        if isinstance(record, dict):
+            records.append(record)
     return records
 
 

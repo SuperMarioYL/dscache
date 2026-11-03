@@ -182,6 +182,33 @@ def attribute_bust(
     ref_segs = _split_segments(reference_sample)
 
     ref_tag = reference_request_id or "the prior cached request"
+
+    # A diff needs two samples. With one (or both) missing, the pre-v0.11.0 code
+    # diffed against an empty segment list, which fabricated either a specific
+    # diverging segment (it reported the REFERENCE's first segment as the
+    # bust's) or, when both were missing, "client prefix matches req X
+    # byte-for-byte" for two requests that were never sampled (fix
+    # fix-suggest-claims-divergence-on-identical-sample). Say what is unknown
+    # instead.
+    if not busted_sample or not reference_sample:
+        if not busted_sample and not reference_sample:
+            detail = "neither request has a recorded prefix sample"
+        elif not busted_sample:
+            detail = f"this request has no recorded prefix sample (reference: req {ref_tag})"
+        else:
+            detail = f"the reference request {ref_tag} has no recorded prefix sample"
+        message = (
+            f"NO PREFIX SAMPLE: {detail}, so dscache cannot attribute a "
+            f"client-side divergence or confirm the prefix matched. {HONESTY_CAVEAT}"
+        )
+        return SegmentAttribution(
+            segment=None,
+            reference_request_id=reference_request_id,
+            stable_through=None,
+            message=message,
+            byte_offset=None,
+        )
+
     shared = min(len(busted_segs), len(ref_segs))
 
     first_divergence = -1
