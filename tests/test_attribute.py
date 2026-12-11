@@ -202,10 +202,12 @@ def test_prefix_sample_never_truncates_a_segment_mid_way():
         assert line.startswith(("tools[", "system:"))
 
 
-def test_prefix_sample_oversized_single_tool_falls_back_to_messages():
-    # A single tool too big for the whole budget is skipped entirely (it would
-    # truncate mid-segment), and the message is sampled instead — a faithful
-    # lower bound, never a corrupt stub.
+def test_prefix_sample_oversized_tool_keeps_the_tool_head():
+    # v0.12.0 (fix fix-prefix-sample-lost-when-head-segment-exceeds-budget): an
+    # oversized FIRST segment is no longer dropped. Dropping it left either no
+    # sample at all (no fingerprint -> bust detection silently off) or a
+    # messages-only sample that hides the tool head, so a reordered tool list
+    # fingerprinted identically. The tool head is kept, truncated to the budget.
     from dscache.wrapper import _PREFIX_SAMPLE_CHARS, _prefix_sample
 
     sample = _prefix_sample(
@@ -215,8 +217,8 @@ def test_prefix_sample_oversized_single_tool_falls_back_to_messages():
         }
     )
     assert sample is not None
-    assert "tools[0]" not in sample  # oversized tool dropped whole
-    assert 'system:"stable message"' in sample  # json-quoted content (fix-multiline)
+    assert sample.startswith("tools[0]:")  # oversized tool still owns the head
+    assert len(sample) <= _PREFIX_SAMPLE_CHARS
 
 
 def test_prefix_sample_message_divergence_visible_when_tools_fit_budget():
@@ -480,12 +482,14 @@ def test_suggest_reorder_pins_actual_diverging_user_segment_not_generic():
     assert "system prompt and tool list" not in suggestion.message
 
 
-def test_suggest_reorder_keeps_generic_pin_when_no_client_divergence():
+def test_suggest_reorder_has_nothing_to_pin_when_no_client_divergence():
     # When the attribution found NO client-side divergence (segment is None —
     # the sampled heads are byte-identical, a server-side eviction that still
     # registered as a lower-bound bust because the real cache key diverged past
-    # the 2048-char sample), the generic "Pin the system prompt and tool list"
-    # fallback is the honest answer (no specific segment to name).
+    # the 2048-char sample), there is no segment to pin. The old generic "pin the
+    # system prompt and tool list to the byte order you already have" advice was
+    # a no-op contradicting the attribution printed beside it (fix
+    # fix-pin-advice-when-sample-identical).
     sample = "system:stable\nuser:a"
     records = [
         {"request_id": "r1", "prompt_tokens": 1000, "cached_tokens": 980,
@@ -497,9 +501,9 @@ def test_suggest_reorder_keeps_generic_pin_when_no_client_divergence():
     assert suggestion is not None
     assert suggestion.attribution is not None
     assert suggestion.attribution.segment is None  # clean diff / server-side
-    # Generic fallback: no specific segment to name.
-    assert "system prompt and tool list" in suggestion.message
+    assert "system prompt and tool list" not in suggestion.message
     assert "Pin user" not in suggestion.message
+    assert "nothing to pin" in suggestion.message
 
 
 # --- fix-suggest-claims-divergence-on-identical-sample -----------------------

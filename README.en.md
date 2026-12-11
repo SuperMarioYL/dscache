@@ -13,7 +13,7 @@
 
 dscache wraps a compatible client to record reported prompt-cache usage, then profiles the saved ledger into HIT, PARTIAL, MISS or UNKNOWN tiers.
 
-v0.11.0 fixes a self-contradictory reorder suggestion on an identical-prefix miss and stops a malformed ledger line from aborting the whole report.
+v0.12.0 fixes a lost prefix sample (and silently disabled bust detection) when the leading segment exceeds the sample budget, records cache usage for async clients, and stops `dscache demo` from overwriting a real ledger.
 
 ## Why use it
 

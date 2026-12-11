@@ -1,5 +1,61 @@
 # Changelog
 
+## v0.12.0
+
+A correctness release (amend-dscache-v0.12.0). Four `type:fix` milestones close
+paths where the profiler or the wrapper reported something it could not see: a
+prefix sample that vanished on large prompts, an async client that was never
+profiled, a demo command that deleted the real ledger, and a suggestion that asked
+the user to pin a prefix to the byte order it already had. No new primitive, no
+server, no feature scope — the shipped repo has 0 issues and 0 forks, so there was
+no demand signal to justify breadth.
+
+### Fixes
+
+- **A large system prompt or tool head no longer switches bust detection off.**
+  `wrapper._append` refused any segment bigger than the remaining 2048-char budget
+  and both the tools and messages loops `break` on that refusal, so a first segment
+  larger than the budget left `_prefix_sample` empty → `fingerprint_prefix` `None`
+  → `profile`'s bust path (gated on `fp is not None`) never ran. Reproduced: two
+  calls whose 3000-char system prompts differ at the tail (r1 HIT, r2 MISS, a
+  genuine client-side divergence) both recorded `prefix_sample: null`, and both
+  `dscache report` and `dscache suggest` then said the prefix "held stable" — a
+  fabricated verdict on the product's central surface. The same inversion dropped an
+  oversized `tools[0]`, so a reordered tool list fingerprinted identically. An
+  oversized segment at the head is now truncated to the budget instead of dropped;
+  multi-segment samples keep the v0.3.0 segment-boundary rule. Fix:
+  `fix-prefix-sample-lost-when-head-segment-exceeds-budget`.
+
+- **Async clients are profiled instead of writing a zero-token row per call.**
+  `_CompletionsProxy.create` inspected the call result synchronously, so an
+  `AsyncOpenAI`-shaped client returned a coroutine whose `usage` read as `None`:
+  every awaited call appended `prompt_tokens: 0`, `cached_tokens: null`,
+  `miss_tokens: null` and the real cache split was never recorded. The proxy now
+  detects an awaitable result, awaits it, records through the same `_build_record`,
+  and returns the original response unchanged. A response that genuinely carries no
+  usage keeps its documented UNKNOWN row (`README` "Retain unknown states"); only
+  the async path was fabricating a row without ever seeing the response. Fix:
+  `fix-async-client-records-nothing-and-empty-rows`.
+
+- **`dscache demo` no longer deletes your ledger.** The demo's `--ledger` defaulted
+  to `DEFAULT_LEDGER_PATH` (`.dscache/ledger.jsonl` — the real ledger) and the
+  handler unconditionally unlinked it, so the documented one-liner destroyed every
+  recorded request. Reproduced: a ledger holding `real-1` became eight
+  `chatcmpl-demo-*` rows with `real-1` gone. The command now refuses when the target
+  exists, names the path, and exits non-zero without touching the file; the vhs tape
+  clears its own scratch ledger before recording. Fix:
+  `fix-demo-unlinks-real-ledger`.
+
+- **`dscache suggest` no longer pins a prefix to the byte order it already has.**
+  v0.11.0 corrected the lead sentence for a bust whose sampled prefix is
+  byte-identical to its reference, but the message still ended with the generic
+  "Pin the system prompt and tool list to the exact byte order used in R" — even
+  though the attribution printed directly beneath it confirmed that byte order was
+  already in place. The actionable `Pin <segment>` clause now appears only when a
+  diverging segment was located; the byte-identical branch says plainly that no
+  client-side change can recover the miss. Fix:
+  `fix-pin-advice-when-sample-identical`.
+
 ## v0.11.0
 
 A quiet correctness release (amend-dscache-v0.11.0). Two

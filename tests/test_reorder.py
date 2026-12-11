@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
-from dscache.profiler import profile
+import asyncio
+import json
+
+from typer.testing import CliRunner
+
+from dscache.cli import app
+from dscache.profiler import Tier, profile
 from dscache.reorder import no_bust_note, suggest_reorder, worst_bust
-from dscache.wrapper import wrap
+from dscache.wrapper import _prefix_sample, wrap
 
 
 def _busted_ledger():
@@ -231,9 +237,13 @@ def test_suggest_does_not_claim_divergence_when_sample_is_identical():
     assert suggestion.busted_against == "r1"
     assert suggestion.attribution is not None
     assert suggestion.attribution.segment is None
-    # No fabricated client-side divergence (the generic whole-head pin advice
-    # is kept; it no longer claims the sample diverged).
+    # No fabricated client-side divergence, and no no-op advice either: "Pin the
+    # system prompt and tool list to the exact byte order used in r1" asks for
+    # the byte order the sample already has (fix
+    # fix-pin-advice-when-sample-identical).
     assert "diverged" not in suggestion.message
+    assert "Pin the system prompt" not in suggestion.message
+    assert "nothing to pin" in suggestion.message
     # The honest explanation is present.
     assert "byte-identical" in suggestion.message
     assert "server-side" in suggestion.message.lower()
@@ -256,3 +266,149 @@ def test_suggest_reports_missing_reference_sample_instead_of_byte_identical():
     assert "diverged" not in suggestion.message
     assert "byte-identical" not in suggestion.message
     assert "no prefix sample" in suggestion.message
+
+
+# --- fix-prefix-sample-lost-when-head-segment-exceeds-budget ----------------
+#
+# The 2048-char sample budget used to be applied by REFUSING any segment bigger
+# than the remaining budget, and both the tools and messages loops `break` on a
+# refusal. A first segment bigger than the whole budget therefore produced no
+# sample at all, and profile()'s bust path is gated on `fp is not None` — a large
+# system prompt silently switched bust detection off. A resourceful agent's system
+# prompt / tool schema is routinely bigger than 2048 chars, so these are the
+# ordinary cases, not edge cases.
+
+
+def test_prefix_sample_keeps_oversized_system_message():
+    big = "You are a coding agent.\n" + "x" * 3000
+    sample = _prefix_sample(
+        {"messages": [{"role": "system", "content": big},
+                      {"role": "user", "content": "hi"}]}
+    )
+    assert sample is not None, "a big first segment must not leave the sample empty"
+    assert sample.startswith('system:"You are a coding agent.')
+    assert len(sample) <= 2048
+
+
+def test_prefix_sample_keeps_oversized_tool_head():
+    tools = [{"type": "function",
+              "function": {"name": "search", "description": "d" * 3000, "parameters": {}}}]
+    sample = _prefix_sample({"tools": tools,
+                             "messages": [{"role": "system", "content": "sys"}]})
+    assert sample is not None
+    # Tools sit at the head of DeepSeek's real cache key — an oversized tool must
+    # still own the sample head, not be skipped in favour of the messages.
+    assert sample.startswith("tools[0]:")
+
+
+def test_oversized_system_prompt_divergence_is_still_detected():
+    # End-to-end: r1 HITs, then r2 changes the tail of a 3000-char system prompt
+    # and MISSes. The client prefix genuinely diverged, so this must be a bust.
+    stable = "system:Rules " + "x" * 3000
+    changed = stable + " CHANGED"
+    records = [
+        {"request_id": "r1", "prompt_tokens": 4000, "cached_tokens": 3900,
+         "miss_tokens": 100, "prefix_sample": _prefix_sample(
+             {"messages": [{"role": "system", "content": stable}]})},
+        {"request_id": "r2", "prompt_tokens": 4000, "cached_tokens": 100,
+         "miss_tokens": 3900, "prefix_sample": _prefix_sample(
+             {"messages": [{"role": "system", "content": changed}]})},
+    ]
+    entries = profile(records)
+    assert entries[0].prefix_fingerprint is not None
+    assert entries[1].prefix_fingerprint is not None
+    assert entries[1].tier is Tier.MISS
+    assert entries[1].busted_against == "r1"
+    suggestion = suggest_reorder(entries)
+    assert suggestion is not None and suggestion.request_id == "r2"
+
+
+def test_prefix_sample_still_respects_segment_boundaries():
+    # The v0.3.0 guarantee for multi-segment samples is preserved: a segment that
+    # does not fit beside the already-appended ones is skipped whole, never
+    # sliced mid-way.
+    first = {"role": "system", "content": "s" * 1500}
+    second = {"role": "user", "content": "u" * 1000}
+    sample = _prefix_sample({"messages": [first, second]})
+    assert sample is not None
+    assert "user:" not in sample  # the second segment cannot fit -> dropped whole
+    assert len(sample) <= 2048
+
+
+# --- fix-async-client-records-nothing-and-empty-rows -----------------------
+
+
+class _AsyncResponse:
+    id = "chatcmpl-async"
+    model = "deepseek-chat"
+    usage = type("U", (), {
+        "prompt_tokens": 1000,
+        "prompt_cache_hit_tokens": 900,
+        "prompt_cache_miss_tokens": 100,
+    })()
+
+
+class _AsyncCompletions:
+    def __init__(self):
+        self.calls = 0
+
+    async def create(self, **kwargs):
+        self.calls += 1
+        return _AsyncResponse()
+
+
+class _AsyncClient:
+    def __init__(self):
+        self.chat = type("C", (), {"completions": _AsyncCompletions()})()
+
+
+def test_wrap_profiles_an_async_client(tmp_path):
+    ledger = tmp_path / "ledger.jsonl"
+    async_client = _AsyncClient()
+    wrapped = wrap(async_client, ledger_path=ledger)
+
+    response = asyncio.run(
+        wrapped.chat.completions.create(
+            model="deepseek-chat",
+            messages=[{"role": "user", "content": "hi"}],
+        )
+    )
+    # Pass-through: the caller gets the original response object unchanged.
+    assert response.id == "chatcmpl-async"
+    assert async_client.chat.completions.calls == 1
+
+    rows = [json.loads(line) for line in ledger.read_text().splitlines() if line.strip()]
+    assert len(rows) == 1
+    # The REAL cache split is recorded — not the pre-fix prompt_tokens: 0 row.
+    assert rows[0]["request_id"] == "chatcmpl-async"
+    assert rows[0]["prompt_tokens"] == 1000
+    assert rows[0]["cached_tokens"] == 900
+    assert rows[0]["miss_tokens"] == 100
+
+
+# --- fix-demo-unlinks-real-ledger -----------------------------------------
+
+
+def test_demo_refuses_to_overwrite_an_existing_ledger(tmp_path):
+    ledger = tmp_path / "ledger.jsonl"
+    original = json.dumps({
+        "request_id": "real-1", "prompt_tokens": 1234,
+        "cached_tokens": 1000, "miss_tokens": 234,
+        "prefix_sample": "system:mine",
+    }) + "\n"
+    ledger.write_text(original, encoding="utf-8")
+
+    result = CliRunner().invoke(app, ["demo", "--ledger", str(ledger)])
+
+    assert result.exit_code != 0
+    # The user's recorded ledger is byte-for-byte untouched.
+    assert ledger.read_text(encoding="utf-8") == original
+
+
+def test_demo_writes_a_fresh_ledger(tmp_path):
+    ledger = tmp_path / "demo-ledger.jsonl"
+    result = CliRunner().invoke(app, ["demo", "--ledger", str(ledger), "-n", "4"])
+    assert result.exit_code == 0
+    rows = [json.loads(line) for line in ledger.read_text().splitlines() if line.strip()]
+    assert len(rows) == 4
+    assert rows[0]["request_id"] == "chatcmpl-demo-000"

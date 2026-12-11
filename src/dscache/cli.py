@@ -111,8 +111,12 @@ def suggest(
 
 @app.command()
 def demo(
-    ledger: Path = typer.Option(
-        DEFAULT_LEDGER_PATH, "--ledger", "-l", help="Where to write the sample ledger."
+    ledger: Optional[Path] = typer.Option(
+        None,
+        "--ledger",
+        "-l",
+        help="Where to write the sample ledger (default: the standard ledger path). "
+        "Refuses to overwrite an existing ledger.",
     ),
     requests: int = typer.Option(8, "--requests", "-n", help="How many sample requests to write."),
 ) -> None:
@@ -121,8 +125,18 @@ def demo(
     Simulates a coding-agent loop that reuses a big stable prefix, then busts it
     once (a reordered tool list) so the report has something to show.
     """
-    if ledger.exists():
-        ledger.unlink()
+    target = ledger if ledger is not None else DEFAULT_LEDGER_PATH
+    # Never delete an existing ledger: the default target IS the real ledger the
+    # wrapper appends every completion to, so an unconditional unlink let the
+    # documented one-liner destroy a user's recorded run (fix
+    # fix-demo-unlinks-real-ledger). Refuse instead, and say how to proceed.
+    if target.exists():
+        console.print(
+            f"[red]Refusing to overwrite {target}[/red] — it already exists and may "
+            f"be a real ledger. Delete it first, or pass "
+            f"[bold]--ledger <fresh path>[/bold] to write the sample elsewhere."
+        )
+        raise typer.Exit(code=1)
 
     stable_prefix = "system:You are a DeepSeek coding agent.\nuser:Refactor module"
     busted_prefix = "system:You are a DeepSeek coding agent. [t=1718] \nuser:Refactor module"
@@ -146,10 +160,10 @@ def demo(
             "miss_tokens": miss,
             "prefix_sample": prefix,
         }
-        append_record(ledger, record)
+        append_record(target, record)
 
-    console.print(f"[cyan]Wrote {requests} sample requests to {ledger}[/cyan]\n")
-    entries = profile(load_ledger(ledger))
+    console.print(f"[cyan]Wrote {requests} sample requests to {target}[/cyan]\n")
+    entries = profile(load_ledger(target))
     render_report(entries, console)
 
 

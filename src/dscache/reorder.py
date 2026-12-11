@@ -44,24 +44,40 @@ def worst_bust(entries: Sequence[CacheLedgerEntry]) -> Optional[CacheLedgerEntry
 
 
 def _pin_clause(attribution: SegmentAttribution, busted_against: Optional[str]) -> str:
-    """Build the actionable 'Pin X' clause for a bust suggestion.
+    """Build the actionable 'Pin X' clause for a bust with a LOCATED divergence.
 
-    Names the ACTUAL diverging segment the attribution already computed (e.g.
+    Names the ACTUAL diverging segment the attribution computed (e.g.
     ``user (segment[2])`` / ``tools[1]``) so the user fixes the segment that
-    diverged, not a generic ``system prompt and tool list`` that misleads when
-    the bust is in a user message or a specific tool. Falls back to the generic
-    line only when no client-side divergence was located (``segment is None`` —
-    a clean diff / server-side eviction), the honest answer when no specific
-    segment diverged (fix fix-suggest-reorder-names-diverging-segment).
+    diverged, not a generic ``system prompt and tool list`` that misleads when the
+    bust is in a user message or a specific tool (fix
+    fix-suggest-reorder-names-diverging-segment). Callers must only use this when
+    ``attribution.segment`` is not None — with no located segment there is nothing
+    to pin (see :func:`_no_pin_clause`).
     """
     ref = busted_against or "the prior cached request"
     tail = (
         " (move any per-call dynamic content, e.g. timestamps, below the "
         "stable prefix) to recover the cache discount."
     )
-    if attribution.segment is not None:
-        return f"Pin {attribution.segment} to the exact byte order used in {ref}{tail}"
-    return f"Pin the system prompt and tool list to the exact byte order used in {ref}{tail}"
+    return f"Pin {attribution.segment} to the exact byte order used in {ref}{tail}"
+
+
+def _no_pin_clause(busted_against: Optional[str]) -> str:
+    """The honest action clause when the sample shows NO client-side divergence.
+
+    Telling the user to pin the system prompt and tool list to "the exact byte
+    order used in <ref>" is self-contradictory when the attribution just said the
+    sampled prefix ALREADY matches that reference: pinning to the byte order you
+    already have cannot change anything (fix
+    fix-pin-advice-when-sample-identical). The miss is server-side eviction or a
+    divergence past the sampled span, which dscache can neither attribute nor fix
+    from the client; say so instead of prescribing a no-op.
+    """
+    ref = busted_against or "the prior cached request"
+    return (
+        f"No client-side change can recover this miss: the sampled prefix already "
+        f"matches {ref}, so there is nothing to pin."
+    )
 
 
 def suggest_reorder(entries: Sequence[CacheLedgerEntry]) -> Optional[ReorderSuggestion]:
@@ -110,7 +126,7 @@ def suggest_reorder(entries: Sequence[CacheLedgerEntry]) -> Optional[ReorderSugg
             f"dscache sees no client-side divergence in the sample: the miss is "
             f"server-side eviction or a divergence beyond the sampled span, and "
             f"no specific segment can be named. "
-            f"{_pin_clause(attribution, target.busted_against)}"
+            f"{_no_pin_clause(target.busted_against)}"
         )
     else:
         missing = (

@@ -11,6 +11,13 @@ Set Height 640
 Set Padding 20
 Set Theme "Dracula"
 
+Type "# 0) Clear any previous sample ledger (`dscache demo` never overwrites one)"
+Enter
+Sleep 700ms
+Type "rm -rf .dscache"
+Enter
+Sleep 700ms
+
 Type "# 1) Write a sample ledger (no API key) and print the prefix-cache P&L"
 Enter
 Sleep 700ms

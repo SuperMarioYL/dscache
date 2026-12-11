@@ -11,6 +11,7 @@ must never break the agent loop.
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import threading
@@ -88,17 +89,43 @@ class _CompletionsProxy:
 
     def create(self, *args: Any, **kwargs: Any) -> Any:
         response = self._completions.create(*args, **kwargs)
-        # Accounting must never break the caller's loop.
-        try:
-            record = _build_record(kwargs, response)
-            if record is not None:
-                append_record(self._ledger_path, record)
-        except Exception:  # noqa: BLE001 — instrumentation is best-effort
-            pass
+        # Async clients (AsyncOpenAI and friends) return a coroutine. Reading its
+        # "usage" here would see None and append a zero-token row for EVERY call,
+        # losing the real cache split entirely (fix
+        # fix-async-client-records-nothing-and-empty-rows). Await first, record,
+        # then hand the caller the original response unchanged.
+        if inspect.isawaitable(response):
+            return _record_after_await(response, kwargs, self._ledger_path)
+        _record_response(self._ledger_path, kwargs, response)
         return response
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._completions, name)
+
+
+async def _record_after_await(
+    awaitable: Any, request_kwargs: dict[str, Any], ledger_path: Path
+) -> Any:
+    """Await an async completion, record it, and return the original response."""
+    response = await awaitable
+    _record_response(ledger_path, request_kwargs, response)
+    return response
+
+
+def _record_response(
+    ledger_path: Path, request_kwargs: dict[str, Any], response: Any
+) -> None:
+    """Append one ledger record for a completed response (best-effort).
+
+    Accounting must never break the caller's loop, so any failure here is
+    swallowed — the response is returned unchanged either way.
+    """
+    try:
+        record = _build_record(request_kwargs, response)
+        if record is not None:
+            append_record(ledger_path, record)
+    except Exception:  # noqa: BLE001 — instrumentation is best-effort
+        pass
 
 
 def _build_record(request_kwargs: dict[str, Any], response: Any) -> Optional[dict[str, Any]]:
@@ -176,6 +203,16 @@ def _prefix_sample(request_kwargs: Any) -> Optional[str]:
         # +1 for the "\n" separator that joins segments.
         cost = len(segment) + (1 if parts else 0)
         if cost > budget:
+            # A single segment larger than the WHOLE budget (a big system prompt or
+            # tool schema is the common coding-agent shape) must not leave the
+            # sample empty: profile() gates its entire bust path on the
+            # fingerprint, so an empty sample silently switches bust detection off
+            # (fix fix-prefix-sample-lost-when-head-segment-exceeds-budget). Keep
+            # the segment's head as a faithful lower bound on the request head,
+            # then stop — later segments cannot fit next to it anyway.
+            if not parts and budget > 0:
+                parts.append(segment[:budget])
+                budget = 0
             return False
         parts.append(segment)
         budget -= cost
