@@ -113,8 +113,8 @@
       "zh": "价格计算使用仓库费率常量与全缓存反事实，是估计，不是当前账单或保证可追回的节省。"
     },
     {
-      "en": "UNKNOWN indicates missing cache-split fields. Prefix fingerprinting covers a limited leading sample and is not full-request equivalence.",
-      "zh": "UNKNOWN 表示缓存拆分字段缺失；前缀指纹只覆盖有限前导样本，不代表完整请求等价。"
+      "en": "UNKNOWN indicates missing cache-split fields. Prefix fingerprinting covers a limited leading sample (2048 characters; a single larger segment is truncated to that budget) and is not full-request equivalence.",
+      "zh": "UNKNOWN 表示缓存拆分字段缺失；前缀指纹只覆盖有限前导样本（2048 字符，单段更大时按该预算截断），不代表完整请求等价。"
     }
   ],
   "scene": {
@@ -208,8 +208,8 @@
           "zh": "配置"
         },
         "body": {
-          "en": "wrap(client) delegates actual model calls to your existing client and writes the local ledger. --ledger/-l selects the report input; the default is .dscache/ledger.jsonl. Report thresholds classify at least 90% cached as HIT and at most 10% as MISS.",
-          "zh": "wrap(client) 将真实模型调用委托给已有客户端并写本地账本。--ledger/-l 指定报告输入，默认 .dscache/ledger.jsonl；缓存占比至少 90% 归为 HIT，至多 10% 归为 MISS。"
+          "en": "wrap(client) delegates actual model calls to your existing client and writes the local ledger; sync and async (AsyncOpenAI-style) clients are both recorded. --ledger/-l selects the report input; the default is .dscache/ledger.jsonl. Report thresholds classify at least 90% cached as HIT and at most 10% as MISS.",
+          "zh": "wrap(client) 将真实模型调用委托给已有客户端并写本地账本，同步与异步（AsyncOpenAI 风格）客户端都会被记录。--ledger/-l 指定报告输入，默认 .dscache/ledger.jsonl；缓存占比至少 90% 归为 HIT，至多 10% 归为 MISS。"
         }
       },
       {
